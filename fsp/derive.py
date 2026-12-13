@@ -93,10 +93,11 @@ def _tag_rows(facts: pd.DataFrame, tag: str, unit: str) -> pd.DataFrame:
     return hit[1].get((tax or "us-gaap", name, unit), _EMPTY[0])
 
 
-def _latest(rows: pd.DataFrame) -> pd.Series | None:
+def _latest(rows: pd.DataFrame, earliest: bool = False) -> pd.Series | None:
     if rows.empty:
         return None
-    return rows.sort_values(["filed", "accn"]).iloc[-1]
+    rows = rows.sort_values(["filed", "accn"])
+    return rows.iloc[0] if earliest else rows.iloc[-1]
 
 
 def _mk(row: pd.Series, tag: str, value=None, note="") -> Value:
@@ -104,7 +105,9 @@ def _mk(row: pd.Series, tag: str, value=None, note="") -> Value:
                  row["filed"], row["start"] if pd.notna(row["start"]) else None, row["end"], note)
 
 
-def pick_duration(facts, name, end, start=None, forms=ANNUAL_FORMS, days=ANNUAL_DAYS) -> Value:
+def pick_duration(facts, name, end, start=None, forms=ANNUAL_FORMS, days=ANNUAL_DAYS,
+                  earliest: bool = False) -> Value:
+    """`earliest=True` takes the originally filed value instead of the latest."""
     spec = CONCEPTS[name]
     for tag in spec["tags"]:
         r = _tag_rows(facts, tag, UNIT[spec["kind"]])
@@ -113,7 +116,7 @@ def pick_duration(facts, name, end, start=None, forms=ANNUAL_FORMS, days=ANNUAL_
             r = r[(r["start"] - start).abs() <= START_TOL]
         if days is not None:
             r = r[r["days"].between(*days)]
-        row = _latest(r)
+        row = _latest(r, earliest)
         if row is not None:
             note = "net interest tag" if tag in spec.get("flag_if_tag", []) else ""
             return _mk(row, tag, note=note)
@@ -154,20 +157,32 @@ def _instant_tag(facts, tag, date) -> Value:
     return _mk(row, tag) if row is not None else Value(None)
 
 
+DEBT_BUCKETS = ["debt_total_reported", "debt_long_term", "debt_current", "short_term_borrowings"]
+FINANCE_LEASE_TAGS = ["FinanceLeaseLiability", "FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent"]
+
+
+def _ever_tags_debt(facts) -> bool:
+    tags = [t for b in DEBT_BUCKETS for t in CONCEPTS[b]["tags"]] + FINANCE_LEASE_TAGS
+    return any(not _tag_rows(facts, t, "USD").empty for t in tags)
+
+
 def debt_total(facts, date) -> Value:
     """Interest-bearing debt at a date, assembled without double counting.
 
-    Preference: a reported total of long-term debt (which includes its current
-    portion) plus short-term borrowings; otherwise long-term (noncurrent) plus
-    current debt. Finance leases are added when the chosen tags exclude them.
+    Preference: a reported total (which includes the current portion) plus
+    short-term borrowings; otherwise long-term (noncurrent) plus current debt.
+    Each bucket contributes at most one tag. Finance leases are added when the
+    chosen tags exclude them. A company that never tags debt anywhere has zero
+    debt; one that tags debt at other dates but not this one is missing.
     """
     parts: list[Value] = []
     total = pick_instant(facts, "debt_total_reported", date)
     if total.value is not None:
         parts.append(total)
-        stb = pick_instant(facts, "short_term_borrowings", date)
-        if stb.value is not None:
-            parts.append(stb)
+        if total.tag != "DebtLongtermAndShorttermCombinedAmount":
+            stb = pick_instant(facts, "short_term_borrowings", date)
+            if stb.value is not None:
+                parts.append(stb)
     else:
         lt = pick_instant(facts, "debt_long_term", date)
         cur = pick_instant(facts, "debt_current", date)
@@ -179,17 +194,17 @@ def debt_total(facts, date) -> Value:
             stb = pick_instant(facts, "short_term_borrowings", date)
             if stb.value is not None:
                 parts.append(stb)
-    if parts and not any("Lease" in p.tag for p in parts):
+    if not any("Lease" in p.tag for p in parts):
         fl = _instant_tag(facts, "FinanceLeaseLiability", date)
-        if fl.value is None:
-            fl_parts = [_instant_tag(facts, t, date) for t in
-                        ("FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent")]
-            fl_parts = [p for p in fl_parts if p.value is not None]
-            parts += fl_parts
-        else:
+        if fl.value is not None:
             parts.append(fl)
+        else:
+            parts += [v for v in (_instant_tag(facts, t, date) for t in FINANCE_LEASE_TAGS[1:])
+                      if v.value is not None]
     if not parts:
-        return Value(0.0, note="no debt tags found; treated as zero debt")
+        if _ever_tags_debt(facts):
+            return Value(None, note="debt tagged at other dates but not this one")
+        return Value(0.0, note="no debt tags in any filing; treated as zero debt")
     base = max(parts, key=lambda p: p.filed or pd.Timestamp(0))
     return Value(float(sum(p.value for p in parts)), "+".join(p.tag for p in parts),
                  base.accn, base.form, base.filed, None, base.end)
@@ -240,14 +255,33 @@ def split_factor_after(splits: pd.Series | None, filed) -> float:
 DURATION_INPUTS = [k for k, v in CONCEPTS.items() if v["kind"] in ("duration", "per_share")]
 INSTANT_INPUTS = ["total_assets", "total_liabilities", "liabilities_and_equity", "equity",
                   "equity_incl_nci", "temporary_equity", "cash", "current_assets",
-                  "current_liabilities", "receivables"]
+                  "current_liabilities", "receivables"]  # equity_incl_nci is reassembled below
 AVERAGED = ["equity", "equity_incl_nci", "cash", "debt"]
 
 
 def _balance_sheet(facts, date) -> dict[str, Value]:
     out = {k: pick_instant(facts, k, date) for k in INSTANT_INPUTS}
     out["debt"] = debt_total(facts, date)
+    # Total equity = parent equity + noncontrolling interest. The combined tag
+    # is used only when parent equity is not tagged (some filers mis-tag it).
+    eq, nci = out["equity"], pick_instant(facts, "minority_interest", date)
+    if eq.value is not None and eq.tag == "StockholdersEquity":
+        out["equity_incl_nci"] = Value(eq.value + (nci.value or 0.0),
+                                       "StockholdersEquity" + ("+MinorityInterest" if nci.value is not None else ""),
+                                       eq.accn, eq.form, eq.filed, None, eq.end)
     return out
+
+
+def nearest_balance_date(facts, target, tol_days: int = 14):
+    """The balance-sheet date closest to `target` (quarters can end on a
+    different weekday each year)."""
+    r = _tag_rows(facts, "Assets", "USD")
+    r = r[r["start"].isna()]
+    if r.empty:
+        return target
+    diffs = (r["end"] - target).abs()
+    best = diffs.idxmin()
+    return r.loc[best, "end"] if diffs[best] <= timedelta(days=tol_days) else target
 
 
 def _shares_at(facts, period_end, accn_hint, splits) -> Value:
@@ -352,6 +386,22 @@ def _build_ttm(facts, fys: list[Period]) -> Period | None:
     _pretax_from_parts(p.values)
     p.start = q - timedelta(days=364)
     p.values.update(_balance_sheet(facts, q))
-    p.prior_end = q - (fy0.end - fys[1].end)
+    p.prior_end = nearest_balance_date(facts, q - (fy0.end - fys[1].end))
     p.prior = _balance_sheet(facts, p.prior_end)
     return p
+
+
+CASH_FLOW_INPUTS = ["operating_cash_flow", "investing_cash_flow", "financing_cash_flow", "fx_effect",
+                    "change_in_cash", "discontinued_cash_flow", "capex"]
+
+
+def original_cash_flows(facts, period: Period) -> dict[str, Value]:
+    """The cash-flow inputs as originally filed (used when a later filing's
+    comparative copy fails the tie-out)."""
+    out = {}
+    for name in CASH_FLOW_INPUTS:
+        v = pick_duration(facts, name, period.end, earliest=True)
+        if v.value is not None:
+            v.note = (v.note + "; as originally filed (later copy failed tie-out)").strip("; ")
+        out[name] = v
+    return out

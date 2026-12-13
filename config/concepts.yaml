@@ -64,7 +64,16 @@ financing_cash_flow:
 fx_effect:
   kind: duration
   tags: [EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents,
+         EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations,
+         EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsDisposalGroupIncludingDiscontinuedOperations,
          EffectOfExchangeRateOnCashAndCashEquivalents]
+discontinued_cash_flow:
+  kind: duration
+  # Cash flows of discontinued operations, when reported outside the three sections.
+  tags: [NetCashProvidedByUsedInDiscontinuedOperations]
+  sum_fallback: [CashProvidedByUsedInOperatingActivitiesDiscontinuedOperations,
+                 CashProvidedByUsedInInvestingActivitiesDiscontinuedOperations,
+                 CashProvidedByUsedInFinancingActivitiesDiscontinuedOperations]
 change_in_cash:
   kind: duration
   tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect,
@@ -91,8 +100,13 @@ equity:
   # The second tag is used only when parent equity is not tagged on its own.
   tags: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
 equity_incl_nci:
+  # Assembled in derive: parent equity + MinorityInterest; this tag only when
+  # parent equity is not tagged.
   kind: instant
-  tags: [StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest, StockholdersEquity]
+  tags: [StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
+minority_interest:
+  kind: instant
+  tags: [MinorityInterest]
 temporary_equity:
   kind: instant
   tags: [TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests,
@@ -115,22 +129,28 @@ shares_outstanding:
   kind: shares
   tags: [CommonStockSharesOutstanding, "dei:EntityCommonStockSharesOutstanding"]
 
-# Interest-bearing debt is assembled from parts; see derive.debt_total.
+# Interest-bearing debt is assembled from parts; see derive.debt_total. Within
+# each bucket the first tag found wins, so parts are never added twice.
 debt_long_term:
   kind: instant
   tags: [LongTermDebtNoncurrent, LongTermDebtAndCapitalLeaseObligations,
          LongTermDebtAndFinanceLeasesNoncurrent, OtherLongTermDebtNoncurrent, LongTermNotesPayable,
-         SeniorLongTermNotes, ConvertibleNotesPayableNoncurrent]
+         SeniorLongTermNotes, SecuredLongTermDebt, LongTermLoansPayable, ConvertibleDebtNoncurrent,
+         ConvertibleLongTermNotesPayable, ConvertibleNotesPayableNoncurrent]
 debt_current:
   kind: instant
   tags: [DebtCurrent, LongTermDebtAndCapitalLeaseObligationsCurrent, LongTermDebtCurrent,
-         LongTermDebtAndFinanceLeasesCurrent]
+         LongTermDebtAndFinanceLeasesCurrent, SeniorNotesCurrent, NotesAndLoansPayableCurrent,
+         LoansPayableCurrent, ConvertibleNotesPayableCurrent, ConvertibleDebtCurrent]
 short_term_borrowings:
   kind: instant
-  tags: [ShortTermBorrowings, CommercialPaper, ShortTermBankLoansAndNotesPayable]
-finance_lease_liability:
-  kind: instant
-  tags: [FinanceLeaseLiability, FinanceLeaseLiabilityNoncurrent]
+  tags: [ShortTermBorrowings, CommercialPaper, ShortTermBankLoansAndNotesPayable,
+         OtherShortTermBorrowings, LoansPayableToBankCurrent, OtherBorrowings]
 debt_total_reported:
   kind: instant
-  tags: [LongTermDebt, DebtAndCapitalLeaseObligations, LongTermDebtAndFinanceLeaseObligations]
+  # Totals that include the current portion. The second already includes
+  # short-term borrowings too.
+  tags: [LongTermDebt, DebtLongtermAndShorttermCombinedAmount,
+         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities,
+         DebtAndCapitalLeaseObligations, LongTermDebtAndFinanceLeaseObligations,
+         ConvertibleDebt, ConvertibleNotesPayable]

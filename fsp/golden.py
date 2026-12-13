@@ -116,6 +116,14 @@ def _one(t: str, uni: pd.DataFrame, out: dict) -> None:
         res.status = "MULTI_CLASS"
         res.reasons.append("no single share count (shares reported per class), so market cap "
                            "cannot be computed from every class's own price")
+    # A later filing's comparative copy can be wrong (e.g. flipped signs); if a
+    # year's cash flows fail the tie-out, retry with the originally filed values.
+    for p in res.periods:
+        if p.label.startswith("FY") and checks.cash_flow(p).status == "FAIL":
+            orig = derive.original_cash_flows(f, p)
+            trial = derive.Period(p.label, p.start, p.end, p.prior_end, {**p.values, **orig}, p.prior)
+            if checks.cash_flow(trial).status == "PASS":
+                p.values.update(orig)
     chk = checks.run(res) if res.periods else []
     if res.status == "OK" and any(c.status == "FAIL" for c in chk):
         res.status = "FAILED_CHECK"

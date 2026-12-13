@@ -50,19 +50,26 @@ def balance_sheet(p: Period) -> Check:
 
 
 def cash_flow(p: Period) -> Check:
+    """Operating + investing + financing cash flow reconcile to the change in
+    cash. Filers differ on whether the currency effect and discontinued
+    operations sit inside that total, so the check passes when the sections
+    reconcile under any of those reporting choices, and says which."""
     cfo, cfi, cff = (_v(p, k) for k in ("operating_cash_flow", "investing_cash_flow", "financing_cash_flow"))
     chg = p.values.get("change_in_cash")
     if None in (cfo, cfi, cff) or chg is None or chg.value is None:
         return Check(p.label, "cash_flow", "NOT_CHECKABLE", "a cash-flow total is not reported")
-    fx = _v(p, "fx_effect") or 0.0
-    includes_fx = "IncludingExchangeRateEffect" in chg.tag or chg.tag == "CashAndCashEquivalentsPeriodIncreaseDecrease"
-    total = cfo + cfi + cff + (fx if includes_fx else 0.0)
-    diff = total - chg.value
-    if includes_fx and abs(diff) > MIN_ABS_TOL and abs(diff + fx) <= MIN_ABS_TOL:
-        diff += fx  # tag reported change before FX despite its name
+    fx, disc = _v(p, "fx_effect") or 0.0, _v(p, "discontinued_cash_flow") or 0.0
     tol = max(max(abs(cfo), abs(cfi), abs(cff)) * CASHFLOW_TOL, MIN_ABS_TOL)
-    return Check(p.label, "cash_flow", "PASS" if abs(diff) <= tol else "FAIL",
-                 f"sections {total:,.0f} vs change in cash {chg.value:,.0f} (diff {diff:,.0f})")
+    base = cfo + cfi + cff
+    options = [("", 0.0), (" + currency effect", fx), (" + discontinued ops", disc),
+               (" + currency effect + discontinued ops", fx + disc)]
+    for label, extra in options:
+        if abs(base + extra - chg.value) <= tol:
+            return Check(p.label, "cash_flow", "PASS",
+                         f"sections{label} {base + extra:,.0f} vs change in cash {chg.value:,.0f}")
+    return Check(p.label, "cash_flow", "FAIL",
+                 f"sections {base:,.0f} (currency {fx:,.0f}, discontinued {disc:,.0f}) "
+                 f"vs change in cash {chg.value:,.0f}")
 
 
 def period_length(res: CompanyResult) -> list[Check]:
