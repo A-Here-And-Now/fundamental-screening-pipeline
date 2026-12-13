@@ -1,0 +1,20 @@
+# Companies left out of the screen by design (reason code EXCLUDED).
+# Matching uses GICS names exactly as Wikipedia's constituent tables spell them.
+sectors:
+  - Energy
+industries:
+  - Aerospace & Defense
+# Individual companies, by ticker. No firearms or ammunition makers are in the
+# index as of the snapshot. Defense contractors that GICS files outside
+# Aerospace & Defense (approved 2026-12-13):
+tickers: [LDOS, BAH, CACI, KBR, SAIC, AMTM, MRCY]
+
+# Sectors whose metric schema is not designed yet. Their companies are kept out
+# of v1 runs with reason code SCHEMA_PENDING, not failed.
+schema_pending_sectors:
+  - Financials
+  - Real Estate
+
+# Mergers, spinoffs and other events that break comparison (reason code MANUAL).
+# Format: TICKER: "short reason"
+manual: {}
