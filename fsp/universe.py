@@ -132,8 +132,10 @@ def build_universe(sec_tickers: dict | None = None) -> Universe:
     mark(df["sector"].isin(ex.get("sectors") or []), "EXCLUDED", "excluded sector")
     mark(df["industry"].isin(ex.get("industries") or []), "EXCLUDED", "excluded industry")
     mark(df["ticker"].isin(ex.get("tickers") or []), "EXCLUDED", "excluded company")
-    mark(df["sector"].isin(ex.get("schema_pending_sectors") or []), "SCHEMA_PENDING",
-         "metric schema for this sector not designed yet")
+    pending = df["sub_industry"].isin(ex.get("schema_pending_sub_industries") or [])
+    for frag in ex.get("schema_pending_sub_industry_contains") or []:
+        pending |= df["sub_industry"].str.contains(frag, regex=False)
+    mark(pending, "SCHEMA_PENDING", "metric schema for this business type not designed yet")
     manual = ex.get("manual") or {}
     mark(df["ticker"].isin(list(manual)), "MANUAL", "")
     for t, why in manual.items():

@@ -9,11 +9,23 @@ industries:
 # Aerospace & Defense (approved 2026-12-13):
 tickers: [LDOS, BAH, CACI, KBR, SAIC, AMTM, MRCY]
 
-# Sectors whose metric schema is not designed yet. Their companies are kept out
-# of v1 runs with reason code SCHEMA_PENDING, not failed.
-schema_pending_sectors:
-  - Financials
-  - Real Estate
+# Businesses whose metric schema is not designed yet (banks, insurers, consumer
+# and mortgage lenders, REITs). They are kept out of v1 runs with reason code
+# SCHEMA_PENDING, not failed. Other financial and real-estate companies
+# (payments, exchanges and data, asset managers, brokers, real-estate services)
+# run on the base schema; any it doesn't fit show up in the failure report.
+schema_pending_sub_industries:
+  - Diversified Banks
+  - Regional Banks
+  - Life & Health Insurance
+  - Multi-line Insurance
+  - Property & Casualty Insurance
+  - Reinsurance
+  - Consumer Finance
+  - Commercial & Residential Mortgage Finance
+# Any sub-industry whose name contains one of these (all REIT types).
+schema_pending_sub_industry_contains:
+  - REITs
 
 # Mergers, spinoffs and other events that break comparison (reason code MANUAL).
 # Format: TICKER: "short reason"
