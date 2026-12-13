@@ -161,12 +161,15 @@ DEBT_BUCKETS = ["debt_total_reported", "debt_long_term", "debt_current", "short_
 FINANCE_LEASE_TAGS = ["FinanceLeaseLiability", "FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent"]
 
 
-def _ever_tags_debt(facts) -> bool:
+def _last_debt_date(facts):
+    """Latest balance-sheet date at which any debt tag is reported (or None)."""
     tags = [t for b in DEBT_BUCKETS for t in CONCEPTS[b]["tags"]] + FINANCE_LEASE_TAGS
-    return any(not _tag_rows(facts, t, "USD").empty for t in tags)
+    ends = [r.loc[r["start"].isna(), "end"].max() for r in (_tag_rows(facts, t, "USD") for t in tags) if not r.empty]
+    ends = [e for e in ends if pd.notna(e)]
+    return max(ends) if ends else None
 
 
-def debt_total(facts, date) -> Value:
+def debt_total(facts, date, fy0_end=None) -> Value:
     """Interest-bearing debt at a date, assembled without double counting.
 
     Preference: a reported total (which includes the current portion) plus
@@ -202,9 +205,13 @@ def debt_total(facts, date) -> Value:
             parts += [v for v in (_instant_tag(facts, t, date) for t in FINANCE_LEASE_TAGS[1:])
                       if v.value is not None]
     if not parts:
-        if _ever_tags_debt(facts):
-            return Value(None, note="debt tagged at other dates but not this one")
-        return Value(0.0, note="no debt tags in any filing; treated as zero debt")
+        last = _last_debt_date(facts)
+        if last is None:
+            return Value(0.0, note="no debt tags in any filing; treated as zero debt")
+        # Debt last reported before both this date and the latest 10-K: repaid.
+        if date > last + END_TOL and (fy0_end is None or fy0_end > last + END_TOL):
+            return Value(0.0, note=f"no debt tagged since {last.date()}; treated as repaid (zero)")
+        return Value(None, note="debt tagged at other dates but not this one")
     base = max(parts, key=lambda p: p.filed or pd.Timestamp(0))
     return Value(float(sum(p.value for p in parts)), "+".join(p.tag for p in parts),
                  base.accn, base.form, base.filed, None, base.end)
@@ -259,9 +266,9 @@ INSTANT_INPUTS = ["total_assets", "total_liabilities", "liabilities_and_equity",
 AVERAGED = ["equity", "equity_incl_nci", "cash", "debt"]
 
 
-def _balance_sheet(facts, date) -> dict[str, Value]:
+def _balance_sheet(facts, date, fy0_end=None) -> dict[str, Value]:
     out = {k: pick_instant(facts, k, date) for k in INSTANT_INPUTS}
-    out["debt"] = debt_total(facts, date)
+    out["debt"] = debt_total(facts, date, fy0_end)
     # Total equity = parent equity + noncontrolling interest. The combined tag
     # is used only when parent equity is not tagged (some filers mis-tag it).
     eq, nci = out["equity"], pick_instant(facts, "minority_interest", date)
@@ -343,9 +350,9 @@ def build_company(ticker: str, cik: int, facts: pd.DataFrame, splits=None) -> Co
             p.values[name] = pick_duration(facts, name, end)
         _pretax_from_parts(p.values)
         p.start = next((v.start for v in p.values.values() if v.start is not None), None)
-        p.values.update(_balance_sheet(facts, end))
+        p.values.update(_balance_sheet(facts, end, shown[0]))
         if prior_end is not None:
-            p.prior = _balance_sheet(facts, prior_end)
+            p.prior = _balance_sheet(facts, prior_end, shown[0])
         fys.append(p)
 
     ttm = _build_ttm(facts, fys)
@@ -385,9 +392,9 @@ def _build_ttm(facts, fys: list[Period]) -> Period | None:
                                note=f"YTD {ytd.value:,.0f} + FY0 {fy.value:,.0f} - prior YTD {prv.value:,.0f}")
     _pretax_from_parts(p.values)
     p.start = q - timedelta(days=364)
-    p.values.update(_balance_sheet(facts, q))
+    p.values.update(_balance_sheet(facts, q, fy0.end))
     p.prior_end = nearest_balance_date(facts, q - (fy0.end - fys[1].end))
-    p.prior = _balance_sheet(facts, p.prior_end)
+    p.prior = _balance_sheet(facts, p.prior_end, fy0.end)
     return p
 
 

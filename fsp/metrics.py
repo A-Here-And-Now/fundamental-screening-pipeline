@@ -37,6 +37,9 @@ def operating_income(p: Period) -> tuple[float | None, str]:
     oi = _v(p.values, "operating_income")
     if oi is not None:
         return oi, ""
+    rev, ce = _v(p.values, "revenue"), _v(p.values, "costs_and_expenses")
+    if rev is not None and ce is not None:
+        return rev - ce, "operating income = revenue - total costs and expenses"
     pt, ie = _v(p.values, "pretax_income"), _v(p.values, "interest_expense")
     if pt is not None and ie is not None:
         return pt + ie, "operating income from pre-tax income + interest expense"

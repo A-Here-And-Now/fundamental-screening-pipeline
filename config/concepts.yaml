@@ -20,6 +20,11 @@ cost_of_revenue:
 operating_income:
   kind: duration
   tags: [OperatingIncomeLoss]
+costs_and_expenses:
+  kind: duration
+  # Total operating costs; operating income = revenue - this when no
+  # operating-income line is tagged.
+  tags: [CostsAndExpenses]
 pretax_income:
   kind: duration
   tags: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest,
@@ -52,7 +57,8 @@ capex:
   kind: duration
   tags: [PaymentsToAcquirePropertyPlantAndEquipment, PaymentsToAcquireProductiveAssets,
          PaymentsForCapitalImprovements, PaymentsToAcquireOtherPropertyPlantAndEquipment,
-         PaymentsToAcquireMachineryAndEquipment]
+         PaymentsToAcquireMachineryAndEquipment, PaymentsToAcquireOtherProductiveAssets,
+         PaymentsForProceedsFromProductiveAssets]
 investing_cash_flow:
   kind: duration
   tags: [NetCashProvidedByUsedInInvestingActivities,
