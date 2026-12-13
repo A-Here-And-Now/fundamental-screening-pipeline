@@ -75,10 +75,22 @@ class CompanyResult:
 
 # ---------------------------------------------------------------- selection
 
+_INDEX: dict[int, tuple[pd.DataFrame, dict]] = {}
+_EMPTY: dict[int, pd.DataFrame] = {}
+
+
 def _tag_rows(facts: pd.DataFrame, tag: str, unit: str) -> pd.DataFrame:
+    """Facts for one tag and unit. Groups each company's facts once, so the
+    many lookups per company stay fast."""
+    key = id(facts)
+    hit = _INDEX.get(key)
+    if hit is None or hit[0] is not facts:
+        _INDEX.clear()
+        hit = (facts, {k: g for k, g in facts.groupby(["taxonomy", "tag", "unit"], sort=False)})
+        _INDEX[key] = hit
+        _EMPTY[0] = facts.iloc[0:0]
     tax, _, name = tag.rpartition(":")
-    tax = tax or "us-gaap"
-    return facts[(facts["taxonomy"] == tax) & (facts["tag"] == name) & (facts["unit"] == unit)]
+    return hit[1].get((tax or "us-gaap", name, unit), _EMPTY[0])
 
 
 def _latest(rows: pd.DataFrame) -> pd.Series | None:

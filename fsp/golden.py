@@ -76,76 +76,92 @@ def apply_status(res: derive.CompanyResult) -> None:
         res.reasons.append(f"{len(keep)} complete fiscal years (3 needed)")
 
 
-def run(tickers: list[str]) -> dict:
-    uni = build_universe(fetch_sec_tickers()).companies
+def run(tickers: list[str], uni: pd.DataFrame | None = None, progress: bool = False) -> dict:
+    if uni is None:
+        uni = build_universe(fetch_sec_tickers()).companies
     out = {"summary": [], "inputs": [], "metrics": [], "latest": [], "checks": [], "prices": []}
-    for t in tickers:
-        row = uni[uni["ticker"] == t]
-        if row.empty:
-            out["summary"].append({"ticker": t, "status": "NOT_IN_UNIVERSE"})
-            continue
-        u = row.iloc[0]
-        base = {"ticker": t, "company": u["company"], "size": u["size"], "sector": u["sector"],
-                "sub_industry": u["sub_industry"], "tab": u.get("tab")}
-        if u["status"] != "ACTIVE":
-            out["summary"].append({**base, "status": u["status"], "reasons": u["status_reason"]})
-            continue
-        cik = int(u["cik"])
-        f = factstore.flatten(cik, sec.companyfacts(cik))
-        close, splits = prices.history(u["yf_ticker"])
-        res = derive.build_company(t, cik, f, splits)
-        apply_status(res)
-        if res.status == "OK" and derive._tag_rows(f, "dei:EntityCommonStockSharesOutstanding", "shares").empty:
-            res.status = "MULTI_CLASS"
-            res.reasons.append("no single share count (shares reported per class), so market cap "
-                               "cannot be computed from every class's own price")
-        chk = checks.run(res) if res.periods else []
-        if res.status == "OK" and any(c.status == "FAIL" for c in chk):
-            res.status = "FAILED_CHECK"
-            res.reasons += [f"{c.period} {c.name}: {c.detail}" for c in chk if c.status == "FAIL"]
-
-        def shares_fn(p):
-            if p.label == "TTM":
-                return current_shares(f, splits)
-            return derive._shares_at(f, p.end, original_10k_accn(f, p.end), splits)
-
-        per, latest, ctx = metrics.company_metrics(res, close, splits, shares_fn) if res.periods else ({}, {}, {})
-        ttm = next((p for p in res.periods if p.label == "TTM"), None)
-        fy0 = next((p for p in res.periods if p.label == "FY0"), None)
-        out["summary"].append({
-            **base, "status": res.status, "reasons": "; ".join(res.reasons),
-            "FY0 end": fy0.end.date() if fy0 else None,
-            "FY0 months behind": months_behind(fy0.end) if fy0 else None,
-            "TTM end": ttm.end.date() if ttm else None,
-            "TTM months behind": months_behind(ttm.end) if ttm else None,
-            "fiscal years shown": sum(p.label.startswith("FY") for p in res.periods),
-            "checks pass/partial/fail/not checkable": "/".join(
-                str(sum(c.status == s for c in chk)) for s in ("PASS", "PARTIAL_PASS", "FAIL", "NOT_CHECKABLE")),
-            "flags": "; ".join(res.flags + [fl for p in res.periods for fl in p.flags]),
-        })
-        for p in res.periods:
-            for side, vals, d in (("", p.values, p.end), ("prior ", p.prior, p.prior_end)):
-                for name, v in vals.items():
-                    if side and name not in derive.AVERAGED:
-                        continue
-                    out["inputs"].append({
-                        "ticker": t, "period": p.label, "balance at": side.strip() or "period end",
-                        "period end": d.date() if d is not None else None, "input": name,
-                        "value ($M)": None if v.value is None else v.value / 1e6 if name not in ("eps_diluted",) else v.value,
-                        "tag": v.tag, "form": v.form, "filed": v.filed.date() if v.filed is not None else None,
-                        "accession": v.accn,
-                        "filing": sec.filing_index_url(cik, v.accn) if v.accn else None, "note": v.note})
-            for mname, m in per.get(p.label, {}).items():
-                out["metrics"].append({"ticker": t, "metric": mname, "period": p.label,
-                                       "value": m.value, "note": m.note})
-            c = ctx.get(p.label, {})
-            out["prices"].append({"ticker": t, "period": p.label, **{k: c.get(k) for k in
-                                  ("price", "price_date", "shares", "shares_tag", "shares_note", "market_cap")}})
-        for mname, m in latest.items():
-            out["latest"].append({"ticker": t, "metric": mname, "value": m.value, "note": m.note})
-        out["checks"] += [{"ticker": t, "period": c.period, "check": c.name, "status": c.status,
-                           "detail": c.detail} for c in chk]
+    for n, t in enumerate(tickers, 1):
+        if progress and n % 100 == 0:
+            print(f"  {n}/{len(tickers)}", flush=True)
+        try:
+            _one(t, uni, out)
+        except Exception as e:  # one bad company must not stop the run
+            row = uni[uni["ticker"] == t]
+            out["summary"].append({"ticker": t, "company": row["company"].iloc[0] if len(row) else None,
+                                   "status": "ERROR", "reasons": f"{type(e).__name__}: {e}"})
     return out
+
+
+def _one(t: str, uni: pd.DataFrame, out: dict) -> None:
+    row = uni[uni["ticker"] == t]
+    if row.empty:
+        out["summary"].append({"ticker": t, "status": "NOT_IN_UNIVERSE"})
+        return
+    u = row.iloc[0]
+    base = {"ticker": t, "company": u["company"], "size": u["size"], "sector": u["sector"],
+            "sub_industry": u["sub_industry"], "tab": u.get("tab")}
+    if u["status"] != "ACTIVE":
+        out["summary"].append({**base, "status": u["status"], "reasons": u["status_reason"]})
+        return
+    cik = int(u["cik"])
+    cf = sec.companyfacts(cik)
+    if not cf:
+        out["summary"].append({**base, "status": "NO_FACTS", "reasons": "no XBRL company facts at the SEC"})
+        return
+    f = factstore.flatten(cik, cf)
+    close, splits = prices.history(u["yf_ticker"])
+    res = derive.build_company(t, cik, f, splits)
+    apply_status(res)
+    if res.status == "OK" and derive._tag_rows(f, "dei:EntityCommonStockSharesOutstanding", "shares").empty:
+        res.status = "MULTI_CLASS"
+        res.reasons.append("no single share count (shares reported per class), so market cap "
+                           "cannot be computed from every class's own price")
+    chk = checks.run(res) if res.periods else []
+    if res.status == "OK" and any(c.status == "FAIL" for c in chk):
+        res.status = "FAILED_CHECK"
+        res.reasons += [f"{c.period} {c.name}: {c.detail}" for c in chk if c.status == "FAIL"]
+
+    def shares_fn(p):
+        if p.label == "TTM":
+            return current_shares(f, splits)
+        return derive._shares_at(f, p.end, original_10k_accn(f, p.end), splits)
+
+    per, latest, ctx = metrics.company_metrics(res, close, splits, shares_fn) if res.periods else ({}, {}, {})
+    ttm = next((p for p in res.periods if p.label == "TTM"), None)
+    fy0 = next((p for p in res.periods if p.label == "FY0"), None)
+    out["summary"].append({
+        **base, "status": res.status, "reasons": "; ".join(res.reasons),
+        "FY0 end": fy0.end.date() if fy0 else None,
+        "FY0 months behind": months_behind(fy0.end) if fy0 else None,
+        "TTM end": ttm.end.date() if ttm else None,
+        "TTM months behind": months_behind(ttm.end) if ttm else None,
+        "fiscal years shown": sum(p.label.startswith("FY") for p in res.periods),
+        "checks pass/partial/fail/not checkable": "/".join(
+            str(sum(c.status == s for c in chk)) for s in ("PASS", "PARTIAL_PASS", "FAIL", "NOT_CHECKABLE")),
+        "flags": "; ".join(res.flags + [fl for p in res.periods for fl in p.flags]),
+    })
+    for p in res.periods:
+        for side, vals, d in (("", p.values, p.end), ("prior ", p.prior, p.prior_end)):
+            for name, v in vals.items():
+                if side and name not in derive.AVERAGED:
+                    continue
+                out["inputs"].append({
+                    "ticker": t, "period": p.label, "balance at": side.strip() or "period end",
+                    "period end": d.date() if d is not None else None, "input": name,
+                    "value ($M)": None if v.value is None else v.value / 1e6 if name not in ("eps_diluted",) else v.value,
+                    "tag": v.tag, "form": v.form, "filed": v.filed.date() if v.filed is not None else None,
+                    "accession": v.accn,
+                    "filing": sec.filing_index_url(cik, v.accn) if v.accn else None, "note": v.note})
+        for mname, m in per.get(p.label, {}).items():
+            out["metrics"].append({"ticker": t, "metric": mname, "period": p.label,
+                                   "value": m.value, "note": m.note})
+        c = ctx.get(p.label, {})
+        out["prices"].append({"ticker": t, "period": p.label, **{k: c.get(k) for k in
+                              ("price", "price_date", "shares", "shares_tag", "shares_note", "market_cap")}})
+    for mname, m in latest.items():
+        out["latest"].append({"ticker": t, "metric": mname, "value": m.value, "note": m.note})
+    out["checks"] += [{"ticker": t, "period": c.period, "check": c.name, "status": c.status,
+                       "detail": c.detail} for c in chk]
 
 
 PERIODS = ["TTM"] + [f"FY{-i if i else 0}" for i in range(derive.N_FY)]
@@ -194,7 +210,7 @@ def _round(v, percent):
     return round(float(v), 4 if percent else 2)
 
 
-def write_workbook(out: dict, path) -> None:
+def write_workbook(out: dict, path, extra: dict | None = None, include_inputs: bool = True) -> None:
     from openpyxl.comments import Comment
     from openpyxl.styles import Alignment, Font
     from openpyxl.utils import get_column_letter
@@ -208,9 +224,11 @@ def write_workbook(out: dict, path) -> None:
     if not prices_df.empty:
         prices_df["shares (M)"] = prices_df.pop("shares") / 1e6
         prices_df["market cap ($M)"] = prices_df.pop("market_cap") / 1e6
-    sheets = {"Summary": pd.DataFrame(out["summary"]), "Metrics (unscored)": wide,
-              "Inputs": pd.DataFrame(out["inputs"]), "Checks": pd.DataFrame(out["checks"]),
-              "Prices and shares": prices_df}
+    sheets = {**(extra or {}), "Summary": pd.DataFrame(out["summary"]), "Metrics (unscored)": wide}
+    if include_inputs:
+        sheets["Inputs"] = pd.DataFrame(out["inputs"])
+    sheets["Checks"] = pd.DataFrame(out["checks"])
+    sheets["Prices and shares"] = prices_df
     with pd.ExcelWriter(path, engine="openpyxl") as xw:
         for name, df in sheets.items():
             df.to_excel(xw, sheet_name=name, index=False)
