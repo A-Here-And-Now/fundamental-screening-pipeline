@@ -1,0 +1,6 @@
+data/
+*.pyc
+__pycache__/
+.fsp.env
+*.env
+.pytest_cache/
