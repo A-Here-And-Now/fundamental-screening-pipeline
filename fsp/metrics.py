@@ -137,8 +137,10 @@ def cagr(a, b, years):
     return (b / a) ** (1 / years) - 1
 
 
-def company_metrics(res: CompanyResult, close, splits, shares_fn) -> tuple[dict, dict, dict]:
-    """Per-period metrics, latest-only metrics, and per-period price context."""
+def company_metrics(res: CompanyResult, close, splits, shares_fn, mcap_fn=None) -> tuple[dict, dict, dict]:
+    """Per-period metrics, latest-only metrics, and per-period price context.
+    `mcap_fn(period) -> (market cap, note)` overrides price x shares, for
+    companies with several listed share classes."""
     per, ctx = {}, {}
     for p in res.periods:
         if p.label == "TTM":
@@ -147,8 +149,11 @@ def company_metrics(res: CompanyResult, close, splits, shares_fn) -> tuple[dict,
             price, pdate = px.close_on_or_before(close, p.end) if close is not None else (None, None)
         sh = shares_fn(p)
         mcap = price * sh.value if (price and sh.value) else None
+        note = sh.note
+        if mcap_fn is not None:
+            mcap, note = mcap_fn(p)
         ctx[p.label] = {"price": price, "price_date": pdate, "shares": sh.value,
-                        "shares_tag": sh.tag, "shares_note": sh.note, "market_cap": mcap}
+                        "shares_tag": sh.tag, "shares_note": note, "market_cap": mcap}
         per[p.label] = period_metrics(p, mcap)
 
     fys = [p for p in res.periods if p.label.startswith("FY")]

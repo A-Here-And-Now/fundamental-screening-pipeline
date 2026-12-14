@@ -14,7 +14,7 @@ from collections import Counter
 import pandas as pd
 
 from . import config, golden, prices
-from .universe import build_universe, fetch_sec_tickers
+from .universe import assign_tabs, build_universe, fetch_sec_tickers
 
 # Flags and notes worth counting, as (label, regex over flags/notes).
 FALLBACKS = [
@@ -24,6 +24,9 @@ FALLBACKS = [
     ("no debt tags in any filing (zero debt)", r"no debt tags in any filing"),
     ("debt repaid: none tagged since an earlier date (zero)", r"treated as repaid"),
     ("operating income = revenue - total costs", r"revenue - total costs"),
+    ("immaterial share classes ignored (<1% of shares)", r"ignored share classes"),
+    ("market cap summed over listed share classes", r"market cap summed"),
+    ("older fiscal years hidden after a failed check", r"onward not shown: failed"),
     ("interest expense not reported despite debt", r"interest expense not reported"),
     ("ROIC blank: tax rate outside 0-50%", r"outside 0-50%"),
     ("fiscal years dropped for missing core inputs", r"not shown: missing"),
@@ -51,6 +54,17 @@ def drop_report(out: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     return by_status, pd.DataFrame(rows)
 
 
+def resize_tabs(out: dict, uni: pd.DataFrame) -> None:
+    """Size tab roll-ups on the companies that pass, so no tab falls under the
+    minimum because of drops."""
+    ok = {r["ticker"] for r in out["summary"] if r.get("status") == "OK"}
+    sub = uni[uni["ticker"].isin(ok)]
+    tabs = dict(zip(sub["ticker"], assign_tabs(sub)))
+    for r in out["summary"]:
+        if r["ticker"] in tabs:
+            r["tab"] = tabs[r["ticker"]]
+
+
 def main():
     t0 = time.time()
     uni = build_universe(fetch_sec_tickers()).companies
@@ -59,6 +73,7 @@ def main():
     empty = prices.prefetch(active["yf_ticker"].tolist())
     print(f"prices done ({len(empty)} empty: {empty[:10]}) in {time.time() - t0:.0f}s", flush=True)
     out = golden.run(uni["ticker"].tolist(), uni, progress=True)
+    resize_tabs(out, uni)
     by_status, fallbacks = drop_report(out)
     path = config.OUT_DIR / "full_run_review.xlsx"
     golden.write_workbook(out, path, extra={"Drop report": by_status, "Fallback counts": fallbacks},

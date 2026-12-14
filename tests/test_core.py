@@ -92,3 +92,50 @@ def test_balance_sheet_check():
     assert checks.balance_sheet(p).status == "PASS"
     p = period({"total_assets": 1000e6, "total_liabilities": 600e6, "equity_incl_nci": 300e6})
     assert checks.balance_sheet(p).status == "FAIL"
+
+
+# ---------------------------------------------------------------- share classes
+
+from fsp import cover, golden  # noqa: E402
+from fsp.checks import Check  # noqa: E402
+
+
+def test_unlisted_material_class_is_detected():
+    classes = cover.resolve({"A": 5888e6, "B": 827e6, "C": 5579e6}, {"A": "GOOGL", "C": "GOOG"})
+    listed, unlisted, ignored = cover.market_classes(classes)
+    assert [c.member for c in unlisted] == ["B"] and len(listed) == 2 and not ignored
+
+
+def test_immaterial_class_is_ignored_and_single_ticker_assigned():
+    classes = cover.resolve({"A": 46.2e6, "B": 2542}, {None: "ERIE"})
+    listed, unlisted, ignored = cover.market_classes(classes)
+    assert [c.symbol for c in listed] == ["ERIE"] and not unlisted and len(ignored) == 1
+
+
+def test_zero_share_class_is_dropped():
+    classes = cover.resolve({"Common": 550e6, "Nonvoting": 0}, {None: "HRL"})
+    assert [(c.member, c.symbol) for c in classes] == [("Common", "HRL")]
+
+
+def test_cover_symbol_maps_to_listed_ticker():
+    assert cover.to_listed_ticker("BFB", ["BF-A", "BF-B"]) == "BF-B"
+    assert cover.to_listed_ticker("MKC.V", ["MKC", "MKC-V"]) == "MKC-V"
+
+
+def _res_with_years(n):
+    periods = [Period("TTM", None, pd.Timestamp("2026-09-30"), None)]
+    periods += [Period(f"FY{-i if i else 0}", None, pd.Timestamp(f"{2025 - i}-12-31"), None) for i in range(n)]
+    return derive.CompanyResult("X", 1, periods, [])
+
+
+def test_failed_old_year_is_trimmed_not_dropped():
+    res = _res_with_years(5)
+    chk = [Check("FY-3", "cash_flow", "FAIL", "x")]
+    golden.trim_failed_years(res, chk)
+    assert res.status == "OK" and [p.label for p in res.periods] == ["TTM", "FY0", "FY-1", "FY-2"]
+
+
+def test_failed_recent_year_fails_company():
+    res = _res_with_years(5)
+    golden.trim_failed_years(res, [Check("FY-1", "balance_sheet", "FAIL", "x")])
+    assert res.status == "FAILED_CHECK"

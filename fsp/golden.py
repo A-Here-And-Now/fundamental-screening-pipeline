@@ -10,7 +10,7 @@ from datetime import date
 
 import pandas as pd
 
-from . import checks, config, derive, facts as factstore, metrics, prices, sec
+from . import checks, config, cover, derive, facts as factstore, metrics, prices, sec
 from .derive import Value
 from .universe import build_universe, fetch_sec_tickers
 
@@ -54,13 +54,103 @@ def current_shares(f: pd.DataFrame, splits) -> Value:
     return v
 
 
-def apply_status(res: derive.CompanyResult) -> None:
+def share_classes(cik: int, res: derive.CompanyResult) -> dict | None:
+    """Apply the share-class rule from the latest cover page. Fails the company
+    when a material class has no listed ticker; otherwise returns the listed
+    classes for market-cap computation."""
+    try:
+        accn = cover.latest_periodic_accn(cik)
+        doc, filed = cover.primary_document(cik, accn)
+        listed, unlisted, ignored = cover.market_classes(cover.parse_cover(doc))
+    except Exception as e:  # unreadable cover page
+        listed, unlisted, ignored, accn, filed = [], [], [], None, None
+        res.flags.append(f"cover page unreadable: {type(e).__name__}")
+    if not listed and not unlisted:
+        res.status = "MULTI_CLASS"
+        res.reasons.append("no single share count and cover-page share counts unreadable")
+        return None
+    if unlisted:
+        res.status = "MULTI_CLASS"
+        allc = listed + unlisted
+        res.reasons.append("not every material share class has a listed ticker; classes: " + ", ".join(
+            f"{c.member.split(':')[-1].replace('Member', '')} {c.shares / 1e6:,.1f}M shares"
+            f"{' (' + c.symbol + ')' if c.symbol else ' (no ticker)'}" for c in allc))
+        return None
+    if ignored:
+        res.flags.append("ignored share classes under 1% of shares: " + ", ".join(
+            f"{c.member.split(':')[-1]} ({c.shares:,.0f} shares)" for c in ignored))
+    known = sec.submissions(cik).get("tickers") or []
+    for c in listed:
+        c.symbol = cover.to_listed_ticker(c.symbol, known)
+    if len(listed) > 1:
+        res.flags.append("market cap summed over listed classes: " + ", ".join(c.symbol for c in listed))
+    return {"listed": listed, "accn": accn, "filed": filed, "known": known}
+
+
+def multi_class_mcap(cik: int, f: pd.DataFrame, p, plan: dict):
+    """Sum over listed classes of shares x that class's own price, with each
+    class's shares from the cover page of the filing for that period."""
+    if p.label == "TTM":
+        classes, filed, date = plan["listed"], plan["filed"], None
+    else:
+        accn = original_10k_accn(f, p.end)
+        try:
+            doc, filed = cover.primary_document(cik, accn)
+            listed, unlisted, _ = cover.market_classes(cover.parse_cover(doc))
+        except Exception:
+            return None, "cover page unreadable for this year"
+        if unlisted or not listed:
+            return None, "share classes not all listed this year"
+        for c in listed:
+            c.symbol = cover.to_listed_ticker(c.symbol, plan["known"])
+        classes, date = listed, p.end
+    total, parts = 0.0, []
+    for c in classes:
+        close, sp = prices.history(c.symbol)
+        price, _ = prices.close_on_or_before(close, date or (close.index.max() if not close.empty else None))
+        if price is None:
+            return None, f"no price for {c.symbol}"
+        n = c.shares * derive.split_factor_after(sp, filed)
+        total += n * price
+        parts.append(f"{c.symbol} {n / 1e6:,.1f}M x {price:,.2f}")
+    return total, "sum over listed classes: " + "; ".join(parts)
+
+
+def trim_failed_years(res: derive.CompanyResult, chk: list) -> None:
+    """Show only the contiguous fiscal years from FY0 that pass every check;
+    fail the company when fewer than three remain."""
+    failed = [c for c in chk if c.status == "FAIL"]
+    if not failed or res.status != "OK":
+        return
+    fys = [p for p in res.periods if p.label.startswith("FY")]
+    labels = [p.label for p in fys]
+    first = min(labels.index(c.period) for c in failed if c.period in labels)
+    if first < 3:
+        res.status = "FAILED_CHECK"
+        res.reasons += [f"{c.period} {c.name}: {c.detail}" for c in failed]
+        return
+    for c in failed:
+        res.flags.append(f"{c.period} onward not shown: failed {c.name} ({c.detail})")
+    keep = set(labels[:first])
+    res.periods = [p for p in res.periods if p.label == "TTM" or p.label in keep]
+    chk[:] = [c for c in chk if c.period == "TTM" or c.period in keep]
+
+
+def apply_status(res: derive.CompanyResult, f: pd.DataFrame | None = None) -> None:
     """Keep the contiguous fiscal years with complete core inputs; fail the
     company below three. Records which years were dropped and why."""
     fys = [p for p in res.periods if p.label.startswith("FY")]
     keep = []
     for p in fys:
         miss = metrics.missing_core(p)
+        if miss and p.label == "FY0" and f is not None and {"current_assets", "current_liabilities"} & set(miss) \
+                and derive._tag_rows(f, "AssetsCurrent", "USD").empty:
+            # Never splits its balance sheet into current and long-term: a
+            # different business model (brokers, asset managers, homebuilders,
+            # finance arms), held until its industry schema exists.
+            res.status = "UNCLASSIFIED_BS"
+            res.reasons.append("balance sheet not split into current and long-term; "
+                               "schema pending for this business type")
         if miss:
             res.flags.append(f"{p.label} ({p.end.date()}) not shown: missing {', '.join(miss)}")
             break
@@ -111,11 +201,10 @@ def _one(t: str, uni: pd.DataFrame, out: dict) -> None:
     f = factstore.flatten(cik, cf)
     close, splits = prices.history(u["yf_ticker"])
     res = derive.build_company(t, cik, f, splits)
-    apply_status(res)
+    apply_status(res, f)
+    share_plan = None
     if res.status == "OK" and derive._tag_rows(f, "dei:EntityCommonStockSharesOutstanding", "shares").empty:
-        res.status = "MULTI_CLASS"
-        res.reasons.append("no single share count (shares reported per class), so market cap "
-                           "cannot be computed from every class's own price")
+        share_plan = share_classes(cik, res)
     # A later filing's comparative copy can be wrong (e.g. flipped signs); if a
     # year's cash flows fail the tie-out, retry with the originally filed values.
     for p in res.periods:
@@ -125,16 +214,25 @@ def _one(t: str, uni: pd.DataFrame, out: dict) -> None:
             if checks.cash_flow(trial).status == "PASS":
                 p.values.update(orig)
     chk = checks.run(res) if res.periods else []
-    if res.status == "OK" and any(c.status == "FAIL" for c in chk):
-        res.status = "FAILED_CHECK"
-        res.reasons += [f"{c.period} {c.name}: {c.detail}" for c in chk if c.status == "FAIL"]
+    trim_failed_years(res, chk)
 
     def shares_fn(p):
         if p.label == "TTM":
+            if share_plan and len(share_plan["listed"]) == 1:
+                c = share_plan["listed"][0]
+                return Value(c.shares * derive.split_factor_after(splits, share_plan["filed"]),
+                             "dei:EntityCommonStockSharesOutstanding (cover page, by class)",
+                             share_plan["accn"], "", share_plan["filed"], note="cover-page count of the listed class")
             return current_shares(f, splits)
         return derive._shares_at(f, p.end, original_10k_accn(f, p.end), splits)
 
-    per, latest, ctx = metrics.company_metrics(res, close, splits, shares_fn) if res.periods else ({}, {}, {})
+    mcap_fn = None
+    if share_plan and len(share_plan["listed"]) > 1:
+        def mcap_fn(p):
+            return multi_class_mcap(cik, f, p, share_plan)
+
+    per, latest, ctx = (metrics.company_metrics(res, close, splits, shares_fn, mcap_fn)
+                        if res.periods else ({}, {}, {}))
     ttm = next((p for p in res.periods if p.label == "TTM"), None)
     fy0 = next((p for p in res.periods if p.label == "FY0"), None)
     out["summary"].append({
