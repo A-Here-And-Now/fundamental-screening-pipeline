@@ -124,7 +124,9 @@ def period_metrics(p: Period, mcap: float | None) -> dict[str, M]:
         out["Interest coverage"] = M(oi / abs(ie))
 
     cfo, capex = _v(v, "operating_cash_flow"), _v(v, "capex")
-    if cfo is not None and capex is not None and ni and ni > 0:
+    if capex is None:
+        out["FCF conversion"] = M(None, "capex not reported: blank and flagged")
+    elif cfo is not None and ni and ni > 0:
         out["FCF conversion"] = M((cfo - capex) / ni)
     else:
         out["FCF conversion"] = M(None, "net income <= 0 or inputs missing")

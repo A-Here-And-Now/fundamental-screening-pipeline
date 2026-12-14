@@ -14,6 +14,7 @@ two-point averages need. All selection rules live here:
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -32,7 +33,9 @@ N_FY = 5  # fiscal years shown
 
 CORE = ["net_income", "equity", "operating_income", "income_tax", "pretax_income", "debt",
         "cash", "current_assets", "current_liabilities", "interest_expense",
-        "operating_cash_flow", "capex"]
+        "operating_cash_flow"]
+# capex and interest expense each feed one metric (FCF conversion, interest
+# coverage); when unreported, that metric is blank and flagged instead.
 ANCHORS = ["revenue", "net_income", "operating_cash_flow"]
 
 CONCEPTS = yaml.safe_load((config.CONFIG_DIR / "concepts.yaml").read_text())
@@ -169,6 +172,26 @@ def _last_debt_date(facts):
     return max(ends) if ends else None
 
 
+def _balance_sheet_accn(facts, date) -> str | None:
+    """Accession of the latest filing whose balance sheet is dated `date`."""
+    r = _tag_rows(facts, "Assets", "USD")
+    row = _latest(r[r["start"].isna() & ((r["end"] - date).abs() <= END_TOL)])
+    return None if row is None else row["accn"]
+
+
+_DEBT_WORDS = re.compile(r"Debt|Borrowing|NotesPayable|CommercialPaper|LineOfCredit|ConvertibleNotes|SeniorNotes")
+_NOT_DEBT = re.compile(r"Securities|Investment|AvailableForSale|HeldToMaturity|Receivable")
+
+
+def _filing_tags_debt(facts, accn) -> bool:
+    """Whether a filing mentions debt anywhere: balances, borrowings,
+    repayments or note terms. Some filers tag debt only by segment (which the
+    SEC data drops) yet still report debt activity."""
+    r = facts[facts["accn"] == accn]
+    tags = r["tag"].unique()
+    return any(_DEBT_WORDS.search(t) and not _NOT_DEBT.search(t) for t in tags)
+
+
 def debt_total(facts, date, fy0_end=None) -> Value:
     """Interest-bearing debt at a date, assembled without double counting.
 
@@ -211,6 +234,11 @@ def debt_total(facts, date, fy0_end=None) -> Value:
         # Debt last reported before both this date and the latest 10-K: repaid.
         if date > last + END_TOL and (fy0_end is None or fy0_end > last + END_TOL):
             return Value(0.0, note=f"no debt tagged since {last.date()}; treated as repaid (zero)")
+        # The filing that reports this balance sheet mentions no debt at all:
+        # the company had none then (it borrowed later).
+        accn = _balance_sheet_accn(facts, date)
+        if accn is not None and not _filing_tags_debt(facts, accn):
+            return Value(0.0, note=f"filing {accn} reports no debt; treated as zero")
         return Value(None, note="debt tagged at other dates but not this one")
     base = max(parts, key=lambda p: p.filed or pd.Timestamp(0))
     return Value(float(sum(p.value for p in parts)), "+".join(p.tag for p in parts),

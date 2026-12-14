@@ -28,6 +28,8 @@ FALLBACKS = [
     ("market cap summed over listed share classes", r"market cap summed"),
     ("older fiscal years hidden after a failed check", r"onward not shown: failed"),
     ("interest expense not reported despite debt", r"interest expense not reported"),
+    ("capex not reported (FCF conversion blank)", r"capex not reported"),
+    ("debt zero: that year's filing reports none", r"reports no debt; treated as zero"),
     ("ROIC blank: tax rate outside 0-50%", r"outside 0-50%"),
     ("fiscal years dropped for missing core inputs", r"not shown: missing"),
     ("TTM blank (missing core input)", r"TTM blank"),
