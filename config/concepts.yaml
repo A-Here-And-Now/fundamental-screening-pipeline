@@ -1,0 +1,162 @@
+# Concept map: each pipeline input -> the reported XBRL tags that can supply it,
+# in order of preference. For each period the first tag with a value wins, and
+# the tag used is recorded as provenance.
+#
+# kind: duration  = a flow over a period (income statement, cash flow)
+#       instant   = a balance at a date (balance sheet)
+#       per_share = a per-share flow (USD/shares)
+#       shares    = a share count at a date
+# Tags are us-gaap unless prefixed (dei:).
+
+revenue:
+  kind: duration
+  tags: [Revenues, RevenueFromContractWithCustomerExcludingAssessedTax,
+         RevenueFromContractWithCustomerIncludingAssessedTax, SalesRevenueNet,
+         SalesRevenueGoodsNet, SalesRevenueServicesNet, RevenuesNetOfInterestExpense]
+cost_of_revenue:
+  kind: duration
+  tags: [CostOfRevenue, CostOfGoodsAndServicesSold, CostOfGoodsSold, CostOfServices,
+         CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization]
+operating_income:
+  kind: duration
+  tags: [OperatingIncomeLoss]
+costs_and_expenses:
+  kind: duration
+  # Total operating costs; operating income = revenue - this when no
+  # operating-income line is tagged.
+  tags: [CostsAndExpenses]
+pretax_income:
+  kind: duration
+  tags: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest,
+         IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments,
+         IncomeLossFromContinuingOperationsBeforeIncomeTaxesNoncontrollingInterest]
+  # Some filers tag only the domestic and foreign parts, with no total line.
+  sum_fallback: [IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic,
+                 IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeign]
+income_tax:
+  kind: duration
+  tags: [IncomeTaxExpenseBenefit]
+net_income:
+  kind: duration
+  tags: [NetIncomeLoss, NetIncomeLossAvailableToCommonStockholdersBasic, ProfitLoss]
+interest_expense:
+  kind: duration
+  # Gross interest preferred; net-of-income tags are a last resort and flagged.
+  tags: [InterestExpense, InterestExpenseNonoperating, InterestExpenseDebt, InterestAndDebtExpense,
+         InterestExpenseRelatedParty, InterestIncomeExpenseNonoperatingNet, InterestIncomeExpenseNet]
+  flag_if_tag: [InterestIncomeExpenseNonoperatingNet, InterestIncomeExpenseNet]
+d_and_a:
+  kind: duration
+  tags: [DepreciationDepletionAndAmortization, DepreciationAndAmortization,
+         DepreciationAmortizationAndAccretionNet, Depreciation]
+operating_cash_flow:
+  kind: duration
+  tags: [NetCashProvidedByUsedInOperatingActivities,
+         NetCashProvidedByUsedInOperatingActivitiesContinuingOperations]
+capex:
+  kind: duration
+  tags: [PaymentsToAcquirePropertyPlantAndEquipment, PaymentsToAcquireProductiveAssets,
+         PaymentsForCapitalImprovements, PaymentsToAcquireOtherPropertyPlantAndEquipment,
+         PaymentsToAcquireMachineryAndEquipment, PaymentsToAcquireOtherProductiveAssets,
+         PaymentsForProceedsFromProductiveAssets]
+investing_cash_flow:
+  kind: duration
+  tags: [NetCashProvidedByUsedInInvestingActivities,
+         NetCashProvidedByUsedInInvestingActivitiesContinuingOperations]
+financing_cash_flow:
+  kind: duration
+  tags: [NetCashProvidedByUsedInFinancingActivities,
+         NetCashProvidedByUsedInFinancingActivitiesContinuingOperations]
+fx_effect:
+  kind: duration
+  tags: [EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents,
+         EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations,
+         EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsDisposalGroupIncludingDiscontinuedOperations,
+         EffectOfExchangeRateOnCashAndCashEquivalents]
+discontinued_cash_flow:
+  kind: duration
+  # Cash flows of discontinued operations, when reported outside the three sections.
+  tags: [NetCashProvidedByUsedInDiscontinuedOperations]
+  sum_fallback: [CashProvidedByUsedInOperatingActivitiesDiscontinuedOperations,
+                 CashProvidedByUsedInInvestingActivitiesDiscontinuedOperations,
+                 CashProvidedByUsedInFinancingActivitiesDiscontinuedOperations]
+change_in_cash:
+  kind: duration
+  tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect,
+         CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseExcludingExchangeRateEffect,
+         CashAndCashEquivalentsPeriodIncreaseDecrease]
+rd_expense:
+  kind: duration
+  tags: [ResearchAndDevelopmentExpense, ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost]
+eps_diluted:
+  kind: per_share
+  tags: [EarningsPerShareDiluted, IncomeLossFromContinuingOperationsPerDilutedShare]
+
+total_assets:
+  kind: instant
+  tags: [Assets]
+total_liabilities:
+  kind: instant
+  tags: [Liabilities]
+liabilities_and_equity:
+  kind: instant
+  tags: [LiabilitiesAndStockholdersEquity]
+equity:
+  kind: instant
+  # The second tag is used only when parent equity is not tagged on its own.
+  tags: [StockholdersEquity, StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
+equity_incl_nci:
+  # Assembled in derive: parent equity + MinorityInterest; this tag only when
+  # parent equity is not tagged.
+  kind: instant
+  tags: [StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest]
+minority_interest:
+  kind: instant
+  tags: [MinorityInterest]
+temporary_equity:
+  kind: instant
+  tags: [TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests,
+         TemporaryEquityCarryingAmountAttributableToParent,
+         RedeemableNoncontrollingInterestEquityCarryingAmount]
+cash:
+  kind: instant
+  tags: [CashAndCashEquivalentsAtCarryingValue,
+         CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents, Cash]
+current_assets:
+  kind: instant
+  tags: [AssetsCurrent]
+current_liabilities:
+  kind: instant
+  tags: [LiabilitiesCurrent]
+receivables:
+  kind: instant
+  tags: [AccountsReceivableNetCurrent, ReceivablesNetCurrent]
+shares_outstanding:
+  kind: shares
+  tags: [CommonStockSharesOutstanding, "dei:EntityCommonStockSharesOutstanding"]
+
+# Interest-bearing debt is assembled from parts; see derive.debt_total. Within
+# each bucket the first tag found wins, so parts are never added twice.
+debt_long_term:
+  kind: instant
+  tags: [LongTermDebtNoncurrent, LongTermDebtAndCapitalLeaseObligations,
+         LongTermDebtAndFinanceLeasesNoncurrent, OtherLongTermDebtNoncurrent, LongTermNotesPayable,
+         SeniorLongTermNotes, SecuredLongTermDebt, LongTermLoansPayable, ConvertibleDebtNoncurrent,
+         ConvertibleLongTermNotesPayable, ConvertibleNotesPayableNoncurrent]
+debt_current:
+  kind: instant
+  tags: [DebtCurrent, LongTermDebtAndCapitalLeaseObligationsCurrent, LongTermDebtCurrent,
+         LongTermDebtAndFinanceLeasesCurrent, SeniorNotesCurrent, NotesAndLoansPayableCurrent,
+         LoansPayableCurrent, ConvertibleNotesPayableCurrent, ConvertibleDebtCurrent]
+short_term_borrowings:
+  kind: instant
+  tags: [ShortTermBorrowings, CommercialPaper, ShortTermBankLoansAndNotesPayable,
+         OtherShortTermBorrowings, LoansPayableToBankCurrent, OtherBorrowings]
+debt_total_reported:
+  kind: instant
+  # Totals that include the current portion. The second already includes
+  # short-term borrowings too.
+  tags: [LongTermDebt, DebtLongtermAndShorttermCombinedAmount,
+         LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities,
+         DebtAndCapitalLeaseObligations, LongTermDebtAndFinanceLeaseObligations,
+         ConvertibleDebt, ConvertibleNotesPayable]

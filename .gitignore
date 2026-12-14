@@ -4,3 +4,4 @@ __pycache__/
 .fsp.env
 *.env
 .pytest_cache/
+data
