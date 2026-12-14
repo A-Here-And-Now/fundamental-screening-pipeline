@@ -7,13 +7,14 @@ and per fallback come first, so drops can be reviewed before a run is accepted.
 """
 from __future__ import annotations
 
+import pickle
 import re
 import time
 from collections import Counter
 
 import pandas as pd
 
-from . import config, golden, prices
+from . import config, golden, prices, workbook
 from .universe import assign_tabs, build_universe, fetch_sec_tickers
 
 # Flags and notes worth counting, as (label, regex over flags/notes).
@@ -81,6 +82,11 @@ def main():
     golden.write_workbook(out, path, extra={"Drop report": by_status, "Fallback counts": fallbacks},
                           include_inputs=False)
     pd.DataFrame(out["inputs"]).to_csv(config.OUT_DIR / "full_run_inputs.csv", index=False)
+    # The whole result, for the workbook writer to rebuild from without a rerun.
+    (config.OUT_DIR / "full_run.pkl").write_bytes(pickle.dumps({"out": out, "universe": uni}))
+    book = config.OUT_DIR / "Fundamental screen.xlsx"
+    workbook.write(out, uni, book)
+    print(f"wrote {book}")
     print(by_status.to_string())
     print(fallbacks.to_string())
     print(f"wrote {path} in {time.time() - t0:.0f}s")
